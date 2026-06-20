@@ -8,6 +8,7 @@ import {
 } from 'firebase/auth';
 import { auth, db, googleProvider } from '../firebase';
 import { doc, setDoc, getDoc } from 'firebase/firestore';
+import WalletLoader from '../WalletLoader';
 
 const AuthContext = createContext();
 
@@ -24,12 +25,16 @@ export const AuthProvider = ({ children }) => {
     const userCredential = await createUserWithEmailAndPassword(auth, email, password);
     const user = userCredential.user;
     
-    // Save user profile to Firestore
-    await setDoc(doc(db, 'users', user.uid), {
-      username: username,
-      email: email,
-      createdAt: new Date().toISOString()
-    });
+    try {
+      // Save user profile to Firestore
+      await setDoc(doc(db, 'users', user.uid), {
+        username: username,
+        email: email,
+        createdAt: new Date().toISOString()
+      });
+    } catch (err) {
+      console.warn("Could not save to Firestore (might be blocked by adblocker), but signup succeeded:", err);
+    }
     
     return userCredential;
   };
@@ -49,17 +54,23 @@ export const AuthProvider = ({ children }) => {
     const result = await signInWithPopup(auth, googleProvider);
     const user = result.user;
     
-    // Check if user exists in Firestore, if not create them
-    const userRef = doc(db, 'users', user.uid);
-    const userSnap = await getDoc(userRef);
-    
-    if (!userSnap.exists()) {
-      await setDoc(userRef, {
-        username: user.displayName || 'Google User',
-        email: user.email,
-        createdAt: new Date().toISOString()
-      });
-    }
+    // Run Firestore check in the background so it doesn't block the UI
+    (async () => {
+      try {
+        const userRef = doc(db, 'users', user.uid);
+        const userSnap = await getDoc(userRef);
+        
+        if (!userSnap.exists()) {
+          await setDoc(userRef, {
+            username: user.displayName || 'Google User',
+            email: user.email,
+            createdAt: new Date().toISOString()
+          });
+        }
+      } catch (err) {
+        console.warn("Could not connect to Firestore, but Google login succeeded:", err);
+      }
+    })();
     
     return result;
   };
@@ -67,27 +78,36 @@ export const AuthProvider = ({ children }) => {
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       if (user) {
+        // Set user immediately for instant UI update
+        setCurrentUser(user);
+        setLoading(false);
+        
+        // Fetch additional user data from Firestore in the background
         try {
-          // Fetch additional user data from Firestore
           const userRef = doc(db, 'users', user.uid);
           const userSnap = await getDoc(userRef);
           
           if (userSnap.exists()) {
-            setCurrentUser({ ...user, ...userSnap.data() });
-          } else {
-            setCurrentUser(user);
+            setCurrentUser(prev => ({ ...prev, ...userSnap.data() }));
           }
         } catch (err) {
           console.error("Error fetching user data:", err);
-          setCurrentUser(user); // Fallback to just auth user if DB fails
         }
       } else {
         setCurrentUser(null);
+        setLoading(false);
       }
-      setLoading(false);
     });
 
-    return unsubscribe;
+    // Add a fallback timeout just in case Firebase takes too long
+    const fallbackTimer = setTimeout(() => {
+       setLoading(false);
+    }, 5000);
+
+    return () => {
+        unsubscribe();
+        clearTimeout(fallbackTimer);
+    };
   }, []);
 
   const value = {
@@ -100,7 +120,11 @@ export const AuthProvider = ({ children }) => {
 
   return (
     <AuthContext.Provider value={value}>
-      {!loading && children}
+      {loading ? (
+          <div className="flex h-screen bg-[#050505] items-center justify-center">
+              <WalletLoader />
+          </div>
+      ) : children}
     </AuthContext.Provider>
   );
 };

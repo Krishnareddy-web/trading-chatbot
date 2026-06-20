@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
-import Stars from './Stars';
-import ChipLoader from './ChipLoader';
+import Spinner from './Spinner';
 import Login from './Login';
 import { useAuth } from './context/AuthContext';
+import { TRADING_SYSTEM_PROMPT } from './tradingPrompt';
 
 const ChatInput = ({ onSend, isNewChat }) => {
   const [input, setInput] = useState('');
@@ -96,14 +96,17 @@ const ChatInput = ({ onSend, isNewChat }) => {
 
       {isNewChat && (
          <div className="flex items-center justify-center gap-3 mt-4 flex-wrap">
-            <button type="button" onClick={() => setInput("Analyze a chart")} className="flex items-center gap-2 px-3 py-1.5 rounded-full border border-white/10 bg-black/20 backdrop-blur-md text-xs text-gray-300 hover:bg-white/10 transition">
-               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg> Analyze a chart
+            <button type="button" onClick={() => setInput("What is your daily bias for BTCUSDT today? Walk me through the top-down analysis.")} className="flex items-center gap-2 px-3 py-1.5 rounded-full border border-white/10 bg-black/20 backdrop-blur-md text-xs text-gray-300 hover:bg-white/10 transition">
+               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg> Daily bias analysis
             </button>
-            <button type="button" onClick={() => setInput("Suggest trading strategies")} className="flex items-center gap-2 px-3 py-1.5 rounded-full border border-white/10 bg-black/20 backdrop-blur-md text-xs text-gray-300 hover:bg-white/10 transition">
-               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M3 3v18h18"></path><path d="M18 17V9"></path><path d="M13 17V5"></path><path d="M8 17v-3"></path></svg> Trading strategies
+            <button type="button" onClick={() => setInput("Explain order blocks and fair value gaps with examples")} className="flex items-center gap-2 px-3 py-1.5 rounded-full border border-white/10 bg-black/20 backdrop-blur-md text-xs text-gray-300 hover:bg-white/10 transition">
+               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M3 3v18h18"></path><path d="M18 17V9"></path><path d="M13 17V5"></path><path d="M8 17v-3"></path></svg> OB + FVG setup
             </button>
-            <button type="button" onClick={() => setInput("Market overview")} className="flex items-center gap-2 px-3 py-1.5 rounded-full border border-white/10 bg-black/20 backdrop-blur-md text-xs text-gray-300 hover:bg-white/10 transition">
-               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg> Market overview
+            <button type="button" onClick={() => setInput("Where is liquidity resting on NIFTY50 right now? Identify equal highs/lows and sweep zones.")} className="flex items-center gap-2 px-3 py-1.5 rounded-full border border-white/10 bg-black/20 backdrop-blur-md text-xs text-gray-300 hover:bg-white/10 transition">
+               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg> Liquidity mapping
+            </button>
+            <button type="button" onClick={() => setInput("What are the risk management rules I should follow as an intraday trader?")} className="flex items-center gap-2 px-3 py-1.5 rounded-full border border-white/10 bg-black/20 backdrop-blur-md text-xs text-gray-300 hover:bg-white/10 transition">
+               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg> Risk management
             </button>
          </div>
       )}
@@ -130,6 +133,7 @@ function App() {
   const [loginModalMode, setLoginModalMode] = useState(null);
 
   const messagesEndRef = useRef(null);
+  const isUserScrolledUp = useRef(false);
 
   const activeChat = chats.find(c => c.id === activeChatId);
   const messages = activeChat ? activeChat.messages : [];
@@ -153,7 +157,12 @@ function App() {
     return () => document.removeEventListener('click', handleClickOutside);
   }, []);
 
-  const handleSend = (text, fileUrl = null) => {
+  const handleSend = async (text, fileUrl = null) => {
+    if (!isAuthenticated) {
+        setLoginModalMode('login');
+        return;
+    }
+    
     if (!text.trim() && !fileUrl) return;
 
     const userText = text.trim();
@@ -173,20 +182,109 @@ function App() {
       ));
     }
 
-    // Simulate bot thinking with the new loader
+    // Build conversation history for Ollama
+    const messagesForOllama = [
+      { role: 'system', content: TRADING_SYSTEM_PROMPT }
+    ];
+
+    const existingChat = chats.find(c => c.id === targetId);
+    if (existingChat) {
+      // User prioritized accuracy over speed, so we send the FULL chat history
+      existingChat.messages.forEach(msg => {
+        messagesForOllama.push({
+          role: msg.sender === 'user' ? 'user' : 'assistant',
+          content: msg.text || ''
+        });
+      });
+    }
+    
+    // Add current message
+    messagesForOllama.push({ role: 'user', content: userText });
+
     setIsGenerating(true);
-    setTimeout(() => {
-        setIsGenerating(false);
-        const botMsg = { sender: 'bot', text: "I have analyzed the trading data. This is a simulated response." };
-        setChats(prev => prev.map(chat => 
-            chat.id === targetId ? { ...chat, messages: [...chat.messages, botMsg] } : chat
-        ));
-    }, 3000);
+
+    try {
+      const response = await fetch('http://localhost:11434/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: 'llama3.2', // Standard fast model
+          messages: messagesForOllama,
+          stream: true,
+          options: {
+            num_ctx: 8192 // Maximize brain capacity for deep thinking
+          }
+        })
+      });
+
+      if (!response.ok) {
+        throw new Error(`Ollama API error: ${response.status}`);
+      }
+
+      // Hide the "Thinking..." pulse block
+      setIsGenerating(false);
+
+      // Create an empty bot message to append to
+      const botMsgId = Date.now().toString();
+      const botMsg = { id: botMsgId, sender: 'bot', text: '' };
+      
+      setChats(prev => prev.map(chat => 
+          chat.id === targetId ? { ...chat, messages: [...chat.messages, botMsg] } : chat
+      ));
+
+      // Read the stream
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let botText = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        
+        const chunk = decoder.decode(value, { stream: true });
+        const lines = chunk.split('\n').filter(line => line.trim() !== '');
+        
+        for (const line of lines) {
+          try {
+            const parsed = JSON.parse(line);
+            if (parsed.message?.content) {
+              botText += parsed.message.content;
+              
+              // Update the specific message with the new chunk
+              setChats(prev => prev.map(chat => {
+                if (chat.id === targetId) {
+                  const newMessages = chat.messages.map(m => m.id === botMsgId ? { ...m, text: botText } : m);
+                  return { ...chat, messages: newMessages };
+                }
+                return chat;
+              }));
+              
+              // Keep scrolling to the bottom as text streams in, unless user manually scrolled up
+              if (!isUserScrolledUp.current) {
+                messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+              }
+            }
+          } catch (e) {
+            console.error("Error parsing stream chunk:", e);
+          }
+        }
+      }
+
+    } catch (error) {
+      console.error("Failed to fetch from Ollama:", error);
+      setIsGenerating(false);
+      const errorMsg = { sender: 'bot', text: "Error connecting to AI! Please ensure Ollama is installed and running on your computer, and that you have pulled a model (e.g., run `ollama run llama3.2` in your terminal)." };
+      setChats(prev => prev.map(chat => 
+          chat.id === targetId ? { ...chat, messages: [...chat.messages, errorMsg] } : chat
+      ));
+    }
   };
 
   const handleScroll = (e) => {
       const { scrollTop, scrollHeight, clientHeight } = e.target;
-      setShowScrollButton(scrollHeight - scrollTop - clientHeight > 100);
+      const scrolledUp = scrollHeight - scrollTop - clientHeight > 100;
+      setShowScrollButton(scrolledUp);
+      isUserScrolledUp.current = scrolledUp;
   };
 
   const handleNewChat = () => setActiveChatId(null);
@@ -207,14 +305,13 @@ function App() {
   };
 
   return (
-    <div className="flex h-screen bg-black text-gray-200 font-sans selection:bg-gray-600 overflow-hidden relative">
-      <Stars />
+    <div className="flex h-screen bg-[#050505] text-gray-200 font-sans selection:bg-gray-600 overflow-hidden relative">
       
       {/* Sidebar Overlay on Mobile */}
       {isSidebarOpen && (
           <div className="md:hidden fixed inset-0 bg-black/50 z-40" onClick={() => setIsSidebarOpen(false)}></div>
       )}
-      <div className={`flex-shrink-0 transition-all duration-300 bg-gradient-to-b from-[#321b35]/40 to-black/60 backdrop-blur-2xl border-white/10 z-50 overflow-hidden absolute md:relative h-full ${isSidebarOpen ? 'w-[280px] border-r' : 'w-0 border-r-0'}`}>
+      <div className={`flex-shrink-0 transition-all duration-300 bg-[#0a0a0a] border-white/10 z-50 overflow-hidden absolute md:relative h-full ${isSidebarOpen ? 'w-[280px] border-r' : 'w-0 border-r-0'}`}>
         <aside className="w-[280px] flex flex-col h-full relative">
           
           <div className="p-3 flex items-center justify-between gap-2">
@@ -294,10 +391,10 @@ function App() {
           {isAuthenticated ? (
               <div className="profile-menu-container relative mt-auto p-2 border-t border-white/10">
                   {profileMenuOpen && (
-                      <div className="absolute bottom-16 left-2 w-64 bg-[#1a1120]/90 backdrop-blur-xl rounded-xl shadow-xl border border-white/10 py-2 text-sm font-medium z-50">
+                      <div className="absolute bottom-16 left-2 w-64 bg-[#0a0a0a]/90 backdrop-blur-xl rounded-xl shadow-xl border border-white/10 py-2 text-sm font-medium z-50">
                           <div className="px-4 py-2 flex items-center gap-3">
-                               <div className="w-9 h-9 rounded-[10px] bg-gradient-to-br from-[#a855f7] to-[#3b82f6] p-[1px] shadow-lg flex-shrink-0">
-                                   <div className="w-full h-full bg-[#1a1120] rounded-[9px] flex items-center justify-center text-white">
+                               <div className="w-9 h-9 rounded-[10px] bg-white/20 p-[1px] shadow-lg flex-shrink-0">
+                                   <div className="w-full h-full bg-[#0a0a0a] rounded-[9px] flex items-center justify-center text-white">
                                       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>
                                    </div>
                                </div>
@@ -336,8 +433,8 @@ function App() {
                   
                   <button onClick={() => setProfileMenuOpen(!profileMenuOpen)} className="w-full flex items-center justify-between p-2 rounded-lg hover:bg-white/10 transition text-left group">
                       <div className="flex items-center gap-3">
-                          <div className="w-8 h-8 rounded-[10px] bg-gradient-to-br from-[#a855f7] to-[#3b82f6] p-[1px] shadow-lg flex-shrink-0">
-                              <div className="w-full h-full bg-[#1a1120] rounded-[9px] flex items-center justify-center text-white">
+                          <div className="w-8 h-8 rounded-[10px] bg-white/20 p-[1px] shadow-lg flex-shrink-0">
+                              <div className="w-full h-full bg-[#0a0a0a] rounded-[9px] flex items-center justify-center text-white">
                                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>
                               </div>
                           </div>
@@ -380,7 +477,7 @@ function App() {
                     </span>
                     
                     {modelMenuOpen && (
-                        <div className="absolute top-12 left-0 z-50 w-80 bg-[#1a1120]/90 backdrop-blur-xl rounded-2xl shadow-2xl border border-white/10 p-1.5 flex flex-col gap-1">
+                        <div className="absolute top-12 left-0 z-50 w-80 bg-[#0a0a0a]/90 backdrop-blur-xl rounded-2xl shadow-2xl border border-white/10 p-1.5 flex flex-col gap-1">
                             <div className="flex items-center justify-between p-3 rounded-xl hover:bg-[#3f3f3f] cursor-pointer transition">
                                 <div className="flex items-center gap-3">
                                     <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-white"><path d="M12 2v4m0 12v4M4.93 4.93l2.83 2.83m8.48 8.48l2.83 2.83M2 12h4m12 0h4M4.93 19.07l2.83-2.83m8.48-8.48l2.83-2.83"></path></svg>
@@ -428,7 +525,7 @@ function App() {
                         </div>
                         
                         {headerMenuOpen && (
-                            <div className="absolute top-10 right-0 z-50 w-56 bg-[#1a1120]/90 backdrop-blur-xl rounded-xl shadow-xl border border-white/10 py-1 text-sm font-medium">
+                            <div className="absolute top-10 right-0 z-50 w-56 bg-[#0a0a0a]/90 backdrop-blur-xl rounded-xl shadow-xl border border-white/10 py-1 text-sm font-medium">
                                 <div onClick={handleShareClick} className="px-3 py-2.5 text-gray-200 hover:bg-[#3f3f3f] flex items-center gap-3 cursor-pointer transition">
                                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M23 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg> Start a group chat
                                 </div>
@@ -464,8 +561,8 @@ function App() {
                     {messages.map((msg, idx) => (
                         <div key={idx} className={`animate-message-slide flex gap-6 ${msg.sender === 'user' ? 'justify-end' : 'justify-start'}`}>
                             {msg.sender === 'bot' && (
-                                <div className="w-8 h-8 rounded-[10px] bg-gradient-to-br from-[#a855f7] to-[#3b82f6] p-[1px] shadow-lg flex-shrink-0 mt-1">
-                                    <div className="w-full h-full bg-[#1a1120] rounded-[9px] flex items-center justify-center text-white font-bold text-sm">
+                                <div className="w-8 h-8 rounded-[10px] bg-white/20 p-[1px] shadow-lg flex-shrink-0 mt-1">
+                                    <div className="w-full h-full bg-[#0a0a0a] rounded-[9px] flex items-center justify-center text-white font-bold text-sm">
                                         $
                                     </div>
                                 </div>
@@ -499,24 +596,35 @@ function App() {
                             </div>
                         </div>
                     ))}
+                    
+                    {isGenerating && (
+                        <div className="animate-message-slide flex gap-6 justify-start">
+                            <div className="w-8 h-8 rounded-[10px] bg-white/20 p-[1px] shadow-lg flex-shrink-0 mt-1">
+                                <div className="w-full h-full bg-[#0a0a0a] rounded-[9px] flex items-center justify-center text-white font-bold text-sm">
+                                    $
+                                </div>
+                            </div>
+                            <div className="text-gray-300 p-1 flex items-center text-sm font-semibold animate-pulse">
+                                Thinking...
+                            </div>
+                        </div>
+                    )}
+                    
                     <div ref={messagesEndRef} className="h-32 md:h-40 flex-shrink-0 w-full" />
                     </div>
                 </div>
                 
                 {showScrollButton && (
                     <button 
-                        onClick={() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })}
-                        className="absolute bottom-36 left-1/2 transform -translate-x-1/2 z-50 w-10 h-10 flex items-center justify-center rounded-full bg-[#1e1e1e]/90 backdrop-blur-md border border-[#333] text-white hover:bg-[#2f2f2f] transition shadow-2xl"
+                        onClick={() => {
+                            messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+                            isUserScrolledUp.current = false;
+                        }}
+                        className="absolute bottom-36 left-1/2 transform -translate-x-1/2 z-50 w-8 h-8 flex items-center justify-center rounded-full bg-[#2f2f2f] border border-[#444] text-gray-300 hover:bg-[#3f3f3f] transition shadow-lg"
                         title="Scroll to bottom"
                     >
-                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><line x1="12" y1="5" x2="12" y2="19"></line><polyline points="19 12 12 19 5 12"></polyline></svg>
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><line x1="12" y1="5" x2="12" y2="19"></line><polyline points="19 12 12 19 5 12"></polyline></svg>
                     </button>
-                )}
-                
-                {isGenerating && (
-                    <div className="absolute inset-0 flex items-center justify-center z-40 pointer-events-none pb-20">
-                        <ChipLoader />
-                    </div>
                 )}
                 
                 <div className="absolute bottom-0 left-0 w-full pointer-events-none bg-gradient-to-t from-black via-black/80 to-transparent pt-12 pb-6 px-4 z-10">
@@ -632,7 +740,6 @@ function App() {
               initialMode={loginModalMode}
               onClose={() => setLoginModalMode(null)} 
               onLogin={() => {
-                  setIsAuthenticated(true);
                   setLoginModalMode(null);
               }} 
           />
